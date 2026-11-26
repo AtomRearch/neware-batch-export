@@ -62,27 +62,13 @@ This project wraps that CLI into a GUI tool with batch processing, parallel exec
 
 ---
 
-## Requirements
+## Download and run
 
-- Windows (BTSDA is Windows-only)
-- Neware BTS 8.0 software installed
-- Python ≥ 3.10
-- [`customtkinter`](https://github.com/TomSchimansky/CustomTkinter)
+Download [NewareBatchExport v1.2.0 for Windows](https://github.com/AtomRearch/neware-batch-export/releases/download/v1.2.0/NewareBatchExport-v1.2.0.exe) and double-click the EXE. Python is bundled. Export requires a Neware BTS installation containing a copy of `BTSDAExReport.exe` that supports your data files.
 
-```bash
-pip install customtkinter
-```
+If the BTS export log reports an unrecognized NDC version 14, ask NEWARE for a complete BTS client installer that supports NDC v14. On the same sample, exporter `8.0.0.42` produced no workbook and `8.0.0.46` produced all eight sheets.
 
----
-
-## Installation
-
-1. Clone or download this repository
-2. Install dependencies: `pip install customtkinter`
-3. Configure paths (see [Configuration](#configuration))
-4. Double-click **`neware-export.bat`** to launch
-
----
+To run from source on Windows, use Python 3.10+, run `python -m pip install customtkinter pywin32`, and launch `neware-export.bat`.
 
 ## Usage
 
@@ -118,40 +104,9 @@ or double-click `neware-export.bat`.
 
 ## Configuration
 
-Open `neware_export_gui.py` and edit the constants near the top:
+The app looks for `BTSDAExReport.exe` on the first export. If prompted, browse to it in your Neware BTS installation. In **Cycle Mode**, choose an alternate `.iconf` file or restore the default path. The selected file is read to display the cycle mode.
 
-```python
-# ── Paths — adjust to match your BTS installation ──────────────────
-BTSDA_EXE  = r"E:\software\BTSClient80\BTSDAExReport.exe"
-ICONF_PATH = r"C:\Users\<you>\Documents\NEWARE\BTSClient\BTSDAConfig.iconf"
-```
-
-`ICONF_PATH` is only ever **read** — to display the cycle mode currently configured in BTS. This tool never writes to BTS configuration files.
-
-### Email notifications
-
-Email is **disabled by default**. To enable it, check *Email report on finish* in the GUI, then configure the SMTP section in `neware_export_gui.py`:
-
-```python
-SMTP_SERVER     = "smtp.qq.com"         # Change to your provider
-SMTP_PORT       = 465
-SENDER_EMAIL    = "your@email.com"
-SENDER_PASSWORD = "your_smtp_auth_code" # App password / SMTP auth code
-RECEIVER_EMAIL  = "recipient@email.com"
-```
-
-Common SMTP providers:
-
-| Provider | Server | Port |
-|----------|--------|------|
-| QQ Mail  | `smtp.qq.com` | 465 |
-| 163 Mail | `smtp.163.com` | 465 |
-| Gmail    | `smtp.gmail.com` | 465 |
-| Outlook  | `smtp.office365.com` | 587 |
-
-> ⚠️ **Never commit real credentials.** Store them in environment variables or a local config file not tracked by git.
-
----
+Open **Email settings** and follow the in-app instructions to enter your SMTP server, port, encryption mode, sender, recipient and app password. Send a test message, save the settings, and enable **Email report on finish**. Windows encrypts the app password for the current user.
 
 ## Cycle Mode
 

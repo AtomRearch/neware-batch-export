@@ -12,10 +12,13 @@ del _tk
 import customtkinter as ctk
 from tkinter import filedialog, messagebox
 import re, os, subprocess, threading, json, time, csv, zipfile
-import smtplib, ssl
-from email.mime.multipart import MIMEMultipart
-from email.mime.text import MIMEText
-from email.mime.application import MIMEApplication
+import logging
+import queue
+import sys
+from email.message import EmailMessage
+from html import escape
+
+import export_settings as settings
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
 # ── Appearance ───────────────────────────────────────────────────────
@@ -74,8 +77,6 @@ STRINGS = {
         "clear_log":    "Clear",
         "log_title":    "LOG",
         "cycle_mode_current":   "Current BTS setting: {name}  (CycleMode = {val})",
-        "cycle_mode_hint":      "Read-only — this tool never modifies BTS configuration. To use a different mode, set it in the BTS software (BTSDA) before exporting.",
-        "cycle_mode_unavailable": "Could not read the current cycle mode from BTS (check ICONF_PATH).",
         "sel_count":    "{n} selected",
         "add_selected": "Add selected",
         "cancel":       "Cancel",
@@ -121,8 +122,6 @@ STRINGS = {
         "clear_log":    "清空",
         "log_title":    "日志",
         "cycle_mode_current":   "当前 BTS 设置：{name}（CycleMode = {val}）",
-        "cycle_mode_hint":      "只读 — 本工具不会修改 BTS 配置。如需使用其他统计方式，请先在 BTS 软件（BTSDA）中设置好再导出。",
-        "cycle_mode_unavailable": "无法读取 BTS 当前的循环统计方式（请检查 ICONF_PATH 配置）。",
         "sel_count":    "已选 {n} 个",
         "add_selected": "添加选中",
         "cancel":       "取消",
@@ -148,34 +147,98 @@ STRINGS = {
     },
 }
 
+SETTINGS_STRINGS = {'iconf_browse': ('Choose .iconf', '选择配置文件'),
+ 'iconf_default': ('Use default', '恢复默认'),
+ 'mail_setup': ('Email settings', '邮件设置'),
+ 'mail_host': ('SMTP server', 'SMTP 服务器'),
+ 'mail_port': ('SMTP port', 'SMTP 端口'),
+ 'mail_security': ('Encryption', '加密方式'),
+ 'mail_sender': ('Sender email', '发件人邮箱'),
+ 'mail_receiver': ('Recipient email', '收件人邮箱'),
+ 'mail_password': ('App password / SMTP code', '应用密码 / SMTP 授权码'),
+ 'mail_guide': ("1. Enable SMTP or create an app password in your mail provider's web settings. For QQ Mail, "
+                'open Settings → Accounts / POP3/IMAP/SMTP and generate an authorization code.\n'
+                "2. Enter your provider's SMTP settings and your own sender, recipient and authorization "
+                'code. QQ Mail example: smtp.qq.com · 465 · SSL/TLS. Select STARTTLS if your provider '
+                'specifies it (commonly port 587).\n'
+                '3. Send a test email, then save and enable the email report. The code is encrypted for this '
+                'Windows user. The report includes the export summary and CSV when available.',
+                '1. 在发件邮箱的网页版设置中开启 SMTP 或生成应用密码。QQ 邮箱可在设置 → 账户 / POP3/IMAP/SMTP 中开启服务并生成授权码。\n'
+                '2. 按邮箱服务商的要求填写服务器、端口和加密方式，再填自己的发件人、收件人及授权码。QQ 邮箱示例为 smtp.qq.com、465、SSL/TLS。服务商要求 STARTTLS '
+                '时请选择该模式（常用端口 587）。\n'
+                '3. 先发送测试邮件，再保存并勾选完成后发送简报。授权码按当前 Windows 用户加密保存。简报包含导出汇总，有 CSV 时会添加附件。'),
+ 'mail_save': ('Save', '保存'),
+ 'mail_test': ('Send test email', '发送测试邮件'),
+ 'mail_testing': ('Sending test email…', '正在发送测试邮件…'),
+ 'mail_test_ok': ('SMTP server accepted the test email. Check your inbox and spam folder.',
+                  'SMTP 服务器已接受测试邮件，请查看收件箱和垃圾邮件。'),
+ 'mail_test_subject': ('NewareBatchExport SMTP test', 'NewareBatchExport 邮件测试'),
+ 'mail_invalid_host': ('Enter the SMTP server hostname, such as smtp.qq.com.',
+                       '请填写 SMTP 服务器主机名，例如 smtp.qq.com。'),
+ 'mail_invalid_port': ('Enter a port between 1 and 65535.', '请输入 1–65535 之间的端口。'),
+ 'mail_invalid_address': ('Enter one valid sender and one valid recipient address.', '请分别填写一个有效的发件人和收件人邮箱。'),
+ 'mail_missing_password': ('Enter the SMTP authorization code or app password.', '请填写 SMTP 授权码或应用密码。'),
+ 'mail_auth_failed': ('Authentication failed. Check the sender address, app password and SMTP permissions.',
+                      'SMTP 验证失败，请检查发件邮箱、授权码和 SMTP 开通状态。'),
+ 'mail_tls_failed': ('TLS negotiation failed. Check the port, encryption setting and server certificate.',
+                     'TLS 握手失败，请检查端口、加密方式及服务器证书。'),
+ 'mail_server_rejected': ('The SMTP server rejected the request. Check recipient and provider policy.',
+                          'SMTP 服务器拒绝请求，请检查收件人地址和服务商策略。'),
+ 'mail_connection_failed': ('Cannot reach the SMTP server. Check host, port and whether the network allows '
+                            'SMTP.',
+                            '无法连接 SMTP 服务器，请检查服务器、端口和现场网络是否允许 SMTP。'),
+ 'mail_other_error': ('Email operation failed. Check local settings and retry.', '邮件操作失败，请检查本机配置后重试。'),
+ 'mail_skip_prompt': ('Email settings are incomplete. Continue exporting without email? Choose No to open '
+                      'settings.',
+                      '邮件配置不完整。是否继续导出并跳过邮件？选择“否”可打开邮件设置。'),
+ 'settings_save_failed': ('Could not save settings to your Windows profile.', '无法将设置保存到当前 Windows 用户目录。'),
+ 'exporter_missing': ('Select BTSDAExReport.exe in your Neware BTS installation.',
+                      '请在新威 BTS 安装目录中选择 BTSDAExReport.exe。'),
+ 'cycle_mode_hint': ('The selected file is read for display. Set the mode in BTSDA before exporting.',
+                     '所选文件用于只读显示。更改统计方式请在 BTSDA 中设置。'),
+ 'cycle_mode_unavailable': ('Could not read CycleMode. Select a valid BTS configuration file.',
+                            '无法读取 CycleMode，请选择有效的 BTS 配置文件。')}
+
+for key, (en, zh) in SETTINGS_STRINGS.items():
+    STRINGS["en"][key] = en
+    STRINGS["zh"][key] = zh
+
+
 def T(key, **kw):
     s = STRINGS[LANG].get(key, key)
     return s.format(**kw) if kw else s
 
 # ── Constants ────────────────────────────────────────────────────────
-BTSDA_EXE    = r"E:\software\BTSClient80\BTSDAExReport.exe"
-ICONF_PATH   = r"C:\Users\omwtbarca\Documents\NEWARE\BTSClient\BTSDAConfig.iconf"
-SCRIPT_DIR   = os.path.dirname(os.path.abspath(__file__))
+SCRIPT_DIR = os.path.dirname(sys.executable if getattr(sys, "frozen", False)
+                             else os.path.abspath(__file__))
 HISTORY_FILE = os.path.join(SCRIPT_DIR, "neware_export_history.json")
+_log = logging.getLogger("neware_export")
+try:
+    logging.basicConfig(filename=os.path.join(SCRIPT_DIR, "neware_export_debug.log"),
+                        encoding="utf-8", level=logging.INFO,
+                        format="%(asctime)s  %(levelname)s  %(message)s")
+except OSError:
+    pass
 
-SMTP_SERVER     = "smtp.your-provider.com"  # e.g. smtp.qq.com / smtp.gmail.com
-SMTP_PORT       = 465                    # 465 for SSL, 587 for STARTTLS
-SENDER_EMAIL    = "your_sender@email.com"
-SENDER_PASSWORD = "your_smtp_auth_code"  # App password / SMTP auth code, NOT login password
-RECEIVER_EMAIL  = "your_receiver@email.com"
+def find_exporter():
+    locations = ("software/BTSClient80", "NEWARE/BTSClient80",
+                 "Program Files/NEWARE/BTSClient80", "Program Files (x86)/NEWARE/BTSClient80",
+                 "software/BTSClient", "NEWARE/BTSClient", "Program Files/BTSClient80",
+                 "Program Files (x86)/BTSClient80", "BTSClient80", "BTSClient",
+                 "NEWARE/BTS/BTSClient80", "Program Files/NEWARE/BTS/BTSClient80")
+    for drive in "CDEFGHIJ":
+        for folder in locations:
+            path = os.path.normpath(os.path.join(drive + ":/", folder, "BTSDAExReport.exe"))
+            if os.path.isfile(path):
+                return path
+    return ""
 
-# ── iconf (read-only) ───────────────────────────────────────────────
-# This tool only ever READS BTSDAConfig.iconf, to display the cycle mode
-# currently configured in BTS. It never writes to it.
-def _read_iconf():
-    with open(ICONF_PATH, "rb") as f: raw = f.read()
-    bom = raw[:2] if raw[:2] == b"\xff\xfe" else b""
-    return bom, raw[len(bom):].decode("utf-16-le")
-
-def get_iconf_mode():
-    _, t = _read_iconf()
-    m = re.search(r"CycleMode\s*=\s*(\d+)", t)
-    return int(m.group(1)) if m else 0
+def run_hidden(args, **kwargs):
+    startup = subprocess.STARTUPINFO()
+    startup.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+    return subprocess.run(args, stdin=subprocess.DEVNULL, capture_output=True,
+                          creationflags=subprocess.CREATE_NO_WINDOW, startupinfo=startup,
+                          **kwargs)
 
 # ── Helpers ──────────────────────────────────────────────────────────
 def parse_paths(text):
@@ -188,9 +251,11 @@ def parse_paths(text):
     return paths
 
 def is_btsda_running():
-    r = subprocess.run(["tasklist", "/FI", "IMAGENAME eq BTSDA.exe"],
-                       capture_output=True, text=True, creationflags=0x08000000)
-    return "BTSDA.exe" in r.stdout
+    try:
+        r = run_hidden(["tasklist", "/FI", "IMAGENAME eq BTSDA.exe"], timeout=5)
+        return b"BTSDA.exe" in r.stdout
+    except (OSError, subprocess.SubprocessError):
+        return False
 
 def get_cycle_count(xlsx):
     try:
@@ -206,24 +271,33 @@ def get_cycle_count(xlsx):
             return max(0, len(re.findall(r"<row ", xml))-1)
     except Exception: return None
 
-def export_one(ndax, output_dir, skip_existing):
+def export_one(ndax, output_dir, skip_existing, exporter):
+    ndax = os.path.abspath(ndax)
     base = os.path.splitext(os.path.basename(ndax))[0]
-    xlsx = os.path.join(output_dir, base+".xlsx") if output_dir \
+    xlsx = os.path.abspath(os.path.join(output_dir, base+".xlsx")) if output_dir \
            else os.path.splitext(ndax)[0]+".xlsx"
     if skip_existing and os.path.isfile(xlsx):
         return {"ndax": ndax, "xlsx": xlsx, "status": "skipped",
                 "cycles": None, "size_kb": None, "elapsed": 0,
                 "ts": time.strftime("%H:%M:%S")}
     t0   = time.time()
-    proc = subprocess.run([BTSDA_EXE, "export", "custom", ndax, xlsx],
-                          capture_output=True, creationflags=0x08000000)
+    _log.info("Export %s -> %s with %s", ndax, xlsx, exporter)
+    try:
+        proc = run_hidden([exporter, "export", "custom", ndax, xlsx],
+                          cwd=os.path.dirname(exporter))
+        error = (proc.stderr or proc.stdout).decode("utf-8", errors="replace").strip()[:500]
+        error = f"exit={proc.returncode}; xlsx_exists={os.path.isfile(xlsx)} {error}"
+    except OSError as exc:
+        proc = None
+        error = str(exc)
     elapsed = round(time.time()-t0, 1)
-    if proc.returncode == 0 and os.path.isfile(xlsx):
+    if proc is not None and proc.returncode == 0 and os.path.isfile(xlsx):
         return {"ndax": ndax, "xlsx": xlsx, "status": "ok",
                 "cycles": get_cycle_count(xlsx),
                 "size_kb": round(os.path.getsize(xlsx)/1024, 1),
                 "elapsed": elapsed, "ts": time.strftime("%H:%M:%S")}
-    return {"ndax": ndax, "xlsx": xlsx, "status": "fail",
+    _log.warning("Export failed: %s", error)
+    return {"ndax": ndax, "xlsx": xlsx, "status": "fail", "error": error,
             "cycles": None, "size_kb": None,
             "elapsed": elapsed, "ts": time.strftime("%H:%M:%S")}
 
@@ -236,13 +310,13 @@ def write_csv(results, path):
                         r.get("cycles",""), r.get("size_kb",""),
                         r.get("elapsed",""), r.get("ts",""), r["status"]])
 
-def send_email(results, mode_name, csv_path):
+def send_email(results, mode_name, csv_path, mail):
     ok   = sum(1 for r in results if r["status"]=="ok")
     fail = sum(1 for r in results if r["status"]=="fail")
     skip = sum(1 for r in results if r["status"]=="skipped")
     rows = "".join(
         f'<tr style="background:{"#d4edda" if r["status"]=="ok" else "#f8d7da" if r["status"]=="fail" else "#fff3cd"}">'
-        f'<td>{os.path.basename(r["ndax"])}</td><td>{r["status"]}</td>'
+        f'<td>{escape(os.path.basename(r["ndax"]))}</td><td>{r["status"]}</td>'
         f'<td>{r.get("cycles","")}</td><td>{r.get("size_kb","")}</td>'
         f'<td>{r.get("elapsed","")}</td></tr>' for r in results)
     html = (f"<h3>Neware Batch Export Complete</h3>"
@@ -253,19 +327,16 @@ def send_email(results, mode_name, csv_path):
             f"style='border-collapse:collapse;font-size:12px'>"
             f"<tr style='background:#eee'><th>File</th><th>Status</th>"
             f"<th>Cycles</th><th>KB</th><th>s</th></tr>{rows}</table>")
-    msg = MIMEMultipart("alternative")
-    msg["Subject"] = f"Neware Export — {ok}✓/{fail}✗ [{time.strftime('%m-%d %H:%M')}]"
-    msg["From"] = SENDER_EMAIL; msg["To"] = RECEIVER_EMAIL
-    msg.attach(MIMEText(html, "html", "utf-8"))
+    msg = EmailMessage()
+    msg["Subject"] = f"Neware Export — {ok} OK / {fail} failed"
+    msg.set_content(f"Mode: {mode_name}. OK: {ok}, failed: {fail}, skipped: {skip}.")
+    msg.add_alternative(html, subtype="html")
     if csv_path and os.path.isfile(csv_path):
-        with open(csv_path, "rb") as f:
-            att = MIMEApplication(f.read(), Name=os.path.basename(csv_path))
-        att["Content-Disposition"] = f'attachment; filename="{os.path.basename(csv_path)}"'
-        msg.attach(att)
-    ctx = ssl.create_default_context()
-    with smtplib.SMTP_SSL(SMTP_SERVER, SMTP_PORT, context=ctx) as s:
-        s.login(SENDER_EMAIL, SENDER_PASSWORD)
-        s.sendmail(SENDER_EMAIL, RECEIVER_EMAIL, msg.as_string())
+        with open(csv_path, "rb") as file:
+            msg.add_attachment(file.read(), maintype="text", subtype="csv",
+                               filename=os.path.basename(csv_path))
+    settings.deliver_mail(mail, msg)
+
 
 # ── Folder Scan Dialog ───────────────────────────────────────────────
 class FolderScanDialog(ctk.CTkToplevel):
@@ -350,6 +421,113 @@ class FolderScanDialog(ctk.CTkToplevel):
         if sel: self.on_add(sel)
         self.destroy()
 
+class MailSettingsDialog(ctk.CTkToplevel):
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.parent = parent
+        self.title(T("mail_setup"))
+        self.geometry("620x600")
+        self.minsize(560, 440)
+        self.configure(fg_color=C_BG)
+        self.transient(parent)
+
+        form = ctk.CTkScrollableFrame(self, fg_color=C_CARD)
+        form.pack(fill="both", expand=True, padx=16, pady=(14, 6))
+        form.grid_columnconfigure(1, weight=1)
+        ctk.CTkLabel(form, text=T("mail_guide"), justify="left", anchor="w",
+                     wraplength=490, text_color=C_TEXT).grid(
+                         row=0, column=0, columnspan=2, sticky="ew", padx=10, pady=(8, 12))
+        mail = dict(parent.prefs.get("mail", {}))
+        try:
+            mail["password"] = settings.load_password(mail)
+        except Exception:
+            mail["password"] = ""
+        self.fields = {}
+        for row, key in enumerate(("host", "port", "security", "sender", "receiver", "password"), 1):
+            ctk.CTkLabel(form, text=T("mail_" + key), anchor="w").grid(
+                row=row, column=0, sticky="w", padx=10, pady=5)
+            if key == "security":
+                field = ctk.CTkOptionMenu(form, values=["SSL/TLS", "STARTTLS"], fg_color=C_ACCENT)
+                field.set(mail.get(key, "SSL/TLS"))
+                field.configure(command=self._update_port)
+            else:
+                field = ctk.CTkEntry(form, show="*" if key == "password" else "")
+                field.insert(0, str(mail.get(key, "465" if key == "port" else "")))
+            field.grid(row=row, column=1, sticky="ew", padx=(0, 10), pady=5)
+            self.fields[key] = field
+
+        self.status = ctk.CTkLabel(self, text="", wraplength=520, justify="left")
+        self.status.pack(fill="x", padx=16, pady=4)
+        buttons = ctk.CTkFrame(self, fg_color="transparent")
+        buttons.pack(fill="x", padx=16, pady=(0, 14))
+        self.test_button = ctk.CTkButton(buttons, text=T("mail_test"), command=self._test,
+                                         fg_color=C_ACCENT)
+        self.test_button.pack(side="left")
+        ctk.CTkButton(buttons, text=T("mail_save"), command=self._save,
+                      fg_color=C_ACCENT).pack(side="right", padx=(8, 0))
+        ctk.CTkButton(buttons, text=T("cancel"), command=self.destroy,
+                      fg_color=C_ACCENT2, text_color=C_ACCENT).pack(side="right")
+        self.grab_set()
+
+    def _update_port(self, security):
+        port = self.fields["port"]
+        if port.get() in ("", "465", "587"):
+            port.delete(0, "end")
+            port.insert(0, "587" if security == "STARTTLS" else "465")
+
+    def _values(self):
+        mail = {key: widget.get().strip() for key, widget in self.fields.items()}
+        error = settings.validate_mail(mail)
+        if error:
+            self.status.configure(text=T(error), text_color=C_FAIL)
+            return None
+        return mail
+
+    def _save(self):
+        mail = self._values()
+        if not mail:
+            return
+        try:
+            mail["protected_password"] = settings.protect_password(mail.pop("password"))
+        except Exception:
+            self.status.configure(text=T("settings_save_failed"), text_color=C_FAIL)
+            return
+        if self.parent._store_prefs(mail=mail):
+            self.destroy()
+
+    def _test(self):
+        mail = self._values()
+        if not mail:
+            return
+        self.test_button.configure(state="disabled")
+        self.status.configure(text=T("mail_testing"), text_color=C_MUTED)
+        subject = T("mail_test_subject")
+        result = queue.Queue()
+
+        def deliver():
+            message = EmailMessage()
+            message["Subject"] = subject
+            message.set_content(subject)
+            try:
+                settings.deliver_mail(mail, message)
+            except Exception as error:
+                result.put(settings.mail_error_key(error))
+            else:
+                result.put("mail_test_ok")
+
+        def poll():
+            try:
+                key = result.get_nowait()
+            except queue.Empty:
+                self.after(100, poll)
+                return
+            self.test_button.configure(state="normal")
+            self.status.configure(text=T(key), text_color=C_OK if key == "mail_test_ok" else C_FAIL)
+
+        threading.Thread(target=deliver, daemon=True).start()
+        self.after(100, poll)
+
+
 # ── Main App ─────────────────────────────────────────────────────────
 class App(ctk.CTk):
     def __init__(self):
@@ -362,6 +540,7 @@ class App(ctk.CTk):
         self._exporting = False
         self._lang      = "en"
         self._widgets   = {}   # key → widget (for lang refresh)
+        self.prefs = settings.load_settings()
         self._build()
         self._load_history()
 
@@ -398,10 +577,18 @@ class App(ctk.CTk):
 
         # Cycle mode (read-only — reflects BTS's own setting, never written)
         c1 = self._card(2, "cycle_mode")
+        cycle_row = ctk.CTkFrame(c1, fg_color="transparent")
+        cycle_row.pack(fill="x", padx=16, pady=(8, 2))
         self._reg("lbl_cycle_current", ctk.CTkLabel(
-            c1, text="", font=serif(13, "bold"),
-            text_color=C_TEXT, anchor="w"))
-        self._reg("lbl_cycle_current").pack(padx=16, pady=(12,2), anchor="w")
+            cycle_row, text="", font=serif(12, "bold"),
+            text_color=C_TEXT, anchor="w")).pack(side="left", fill="x", expand=True)
+        for key, action in (("iconf_default", self._reset_iconf), ("iconf_browse", self._select_iconf)):
+            button = self._reg("tr_" + key, ctk.CTkButton(
+                cycle_row, text=T(key), width=96, height=25, command=action,
+                fg_color=C_ACCENT2, text_color=C_ACCENT, hover_color=C_BORDER))
+            button.pack(side="right", padx=(4, 0))
+        self.iconf_entry = ctk.CTkEntry(c1, height=24, font=mono(10))
+        self.iconf_entry.pack(fill="x", padx=16, pady=(0, 4))
         self._reg("lbl_cycle_hint", ctk.CTkLabel(
             c1, text=T("cycle_mode_hint"), font=serif(10),
             text_color=C_MUTED, anchor="w", justify="left",
@@ -498,7 +685,10 @@ class App(ctk.CTk):
             opt, text=T("email_report"),
             font=serif(12), fg_color=C_ACCENT,
             text_color=C_TEXT, hover_color=C_ACCENT2)
-        self.chk_email.pack(side="left", padx=22)
+        self.chk_email.pack(side="left", padx=(16, 8))
+        self._reg("tr_mail_setup", ctk.CTkButton(
+            opt, text=T("mail_setup"), width=115, height=28, command=self._mail_setup,
+            fg_color=C_ACCENT2, text_color=C_ACCENT, hover_color=C_BORDER)).pack(side="left")
 
         # Action row
         act = ctk.CTkFrame(self, fg_color="transparent")
@@ -575,6 +765,7 @@ class App(ctk.CTk):
             elif key == "rb_same":       w.configure(text=T("same_folder"))
             elif key == "rb_custom":     w.configure(text=T("custom_dir"))
             elif key == "lbl_workers":   w.configure(text=T("workers"))
+            elif key.startswith("tr_"): w.configure(text=T(key[3:]))
             elif key.startswith("sec_"): w.configure(text=T(key[4:]))
             elif key == "lbl_path_hint": w.configure(text=T("path_hint"))
             elif key == "btn_export" and not self._exporting:
@@ -607,14 +798,64 @@ class App(ctk.CTk):
             text=T(key, n=n),
             text_color=C_ACCENT if n else C_MUTED)
 
+    def _store_prefs(self, **updates):
+        merged = {**self.prefs, **updates}
+        try:
+            settings.save_settings(merged)
+        except OSError:
+            messagebox.showerror(T("title"), T("settings_save_failed"), parent=self)
+            return False
+        self.prefs = merged
+        return True
+
+    def _iconf_path(self):
+        return self.prefs.get("iconf_path") or settings.default_iconf()
+
+    def _select_iconf(self):
+        path = filedialog.askopenfilename(
+            parent=self, title=T("iconf_browse"),
+            filetypes=[("BTS configuration", "*.iconf"), ("All files", "*")])
+        if not path:
+            return
+        try:
+            settings.read_cycle_mode(path)
+        except (OSError, ValueError):
+            messagebox.showerror(T("title"), T("cycle_mode_unavailable"), parent=self)
+            return
+        if self._store_prefs(iconf_path=path):
+            self._refresh_cycle_mode_display()
+
+    def _reset_iconf(self):
+        if self._store_prefs(iconf_path=""):
+            self._refresh_cycle_mode_display()
+
+    def _mail_setup(self):
+        MailSettingsDialog(self)
+
+    def _get_exporter(self):
+        path = self.prefs.get("btsda_exe") or find_exporter()
+        if os.path.isfile(path):
+            return path
+        messagebox.showinfo(T("title"), T("exporter_missing"), parent=self)
+        path = filedialog.askopenfilename(
+            parent=self, title="BTSDAExReport.exe", filetypes=[("BTSDAExReport.exe", "BTSDAExReport.exe")])
+        if path and os.path.basename(path).lower() == "btsdaexreport.exe":
+            if self._store_prefs(btsda_exe=os.path.normpath(path)):
+                return os.path.normpath(path)
+        return ""
+
     def _refresh_cycle_mode_display(self):
         names = T("seg_labels")
         try:
-            cur  = get_iconf_mode()
+            cur  = settings.read_cycle_mode(self._iconf_path())
             name = names[cur] if 0 <= cur < len(names) else f"#{cur}"
             text = T("cycle_mode_current", name=name, val=cur)
         except Exception:
             text = T("cycle_mode_unavailable")
+        self.iconf_entry.configure(state="normal")
+        self.iconf_entry.delete(0, "end")
+        self.iconf_entry.insert(0, self._iconf_path())
+        self.iconf_entry.configure(state="readonly")
         self._reg("lbl_cycle_current").configure(text=text)
         self._reg("lbl_cycle_hint").configure(text=T("cycle_mode_hint"))
 
@@ -642,6 +883,26 @@ class App(ctk.CTk):
                 T("missing_msg", n=len(missing))): return
             paths = [p for p in paths if os.path.isfile(p)]
 
+        if not paths:
+            return
+        mail = None
+        if self.chk_email.get():
+            mail = dict(self.prefs.get("mail", {}))
+            try:
+                mail["password"] = settings.load_password(mail)
+                problem = settings.validate_mail(mail)
+            except Exception:
+                problem = "mail_missing_password"
+            if problem:
+                if not messagebox.askyesno(T("mail_setup"), T("mail_skip_prompt"), parent=self):
+                    self._mail_setup()
+                    return
+                mail = None
+
+        exporter = self._get_exporter()
+        if not exporter:
+            return
+        self._refresh_cycle_mode_display()
         if is_btsda_running():
             if not messagebox.askyesno(T("btsda_title"), T("btsda_msg")): return
 
@@ -664,7 +925,7 @@ class App(ctk.CTk):
         names    = T("seg_labels")
         en_names = STRINGS["en"]["seg_labels"]
         try:
-            cur = get_iconf_mode()
+            cur = settings.read_cycle_mode(self._iconf_path())
             mode_label = names[cur]    if 0 <= cur < len(names)    else f"#{cur}"
             en_name    = en_names[cur] if 0 <= cur < len(en_names) else f"#{cur}"
         except Exception:
@@ -674,11 +935,11 @@ class App(ctk.CTk):
             target=self._worker,
             args=(paths, mode_label, en_name, out_dir,
                   bool(self.chk_skip.get()), int(self.opt_workers.get()),
-                  bool(self.chk_email.get())),
+                  mail, exporter),
             daemon=True).start()
 
     def _worker(self, paths, mode_label, en_name,
-                out_dir, skip, n_workers, do_email):
+                out_dir, skip, n_workers, mail, exporter):
         total = len(paths)
         done  = [0]
 
@@ -698,14 +959,14 @@ class App(ctk.CTk):
             elif r["status"] == "skipped":
                 self._log(T("log_skip", name=name), C_SKIP)
             else:
-                self._log(T("log_fail", name=name), C_FAIL)
+                self._log(T("log_fail", name=name) + "   " + r.get("error", ""), C_FAIL)
             self.after(0, lambda p=done[0]/total, d=done[0], e=elapsed: (
                 self.progress.set(p),
                 self._reg("lbl_status").configure(
                     text=T("progress", done=d, total=total, t=e))))
 
         with ThreadPoolExecutor(max_workers=n_workers) as ex:
-            futures = {ex.submit(export_one, p, out_dir, skip): p for p in paths}
+            futures = {ex.submit(export_one, p, out_dir, skip, exporter): p for p in paths}
             for fut in as_completed(futures):
                 r = fut.result()
                 self._results.append(r)
@@ -726,13 +987,13 @@ class App(ctk.CTk):
         except Exception as e:
             self._log(T("log_csv_err", e=e), C_FAIL); csv_path = None
 
-        if do_email:
+        if mail:
             self._log(T("log_email"), C_MUTED)
             try:
-                send_email(self._results, en_name, csv_path)
-                self._log(T("log_email_ok", addr=RECEIVER_EMAIL), C_OK)
+                send_email(self._results, en_name, csv_path, mail)
+                self._log(T("log_email_ok", addr=mail["receiver"]), C_OK)
             except Exception as e:
-                self._log(T("log_email_err", e=e), C_FAIL)
+                self._log(T("log_email_err", e=T(settings.mail_error_key(e))), C_FAIL)
 
         self.after(0, self._finish_ui)
 

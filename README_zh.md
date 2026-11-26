@@ -62,27 +62,13 @@ BTSDAExReport.exe export custom "<输入文件.ndax>" "<输出文件.xlsx>"
 
 ---
 
-## 环境要求
+## 下载与运行
 
-- Windows（BTSDA 仅支持 Windows）
-- 已安装新威 BTS 8.0 软件
-- Python ≥ 3.10
-- [`customtkinter`](https://github.com/TomSchimansky/CustomTkinter)
+下载 [NewareBatchExport v1.2.0 Windows EXE](https://github.com/AtomRearch/neware-batch-export/releases/download/v1.2.0/NewareBatchExport-v1.2.0.exe)，双击启动即可。EXE 已包含 Python 运行环境。导出需在 Windows 上安装与数据文件兼容的新威 BTS 客户端，并提供其自带的 `BTSDAExReport.exe`。
 
-```bash
-pip install customtkinter
-```
+遇到「不识别的 NDC 文件版本:14」时，请联系新威获取支持 NDC v14 的完整 BTS 客户端安装包。同一份 NDC v14 样本用 `8.0.0.42` 导出失败，用 `8.0.0.46` 成功导出 8 个工作表。
 
----
-
-## 安装
-
-1. 克隆或下载本仓库
-2. 安装依赖：`pip install customtkinter`
-3. 配置路径（见[配置说明](#配置说明)）
-4. 双击 **`neware-export.bat`** 启动
-
----
+如需运行源码，在 Windows 上安装 Python 3.10+，执行 `python -m pip install customtkinter pywin32`，再双击 `neware-export.bat`。
 
 ## 使用方式
 
@@ -118,40 +104,9 @@ python neware_export_gui.py
 
 ## 配置说明
 
-打开 `neware_export_gui.py`，修改顶部常量：
+首次导出时，界面会尝试定位 `BTSDAExReport.exe`。若未找到，请在新威 BTS 安装目录中选择该文件。在「循环统计方式」区域可选择其他位置的 `.iconf` 或恢复默认路径。工具只读取所选文件来显示统计方式。
 
-```python
-# ── 路径配置（根据你的安装路径修改）──────────────────────────────
-BTSDA_EXE  = r"E:\software\BTSClient80\BTSDAExReport.exe"
-ICONF_PATH = r"C:\Users\<你的用户名>\Documents\NEWARE\BTSClient\BTSDAConfig.iconf"
-```
-
-`ICONF_PATH` 仅用于**读取**——显示当前 BTS 中配置的循环统计方式。本工具不会修改 BTS 的任何配置文件。
-
-### 邮件通知
-
-邮件功能**默认关闭**。勾选界面中的「完成后发邮件简报」后，配置 `neware_export_gui.py` 中的 SMTP 信息：
-
-```python
-SMTP_SERVER     = "smtp.qq.com"         # 根据你的邮件服务商修改
-SMTP_PORT       = 465
-SENDER_EMAIL    = "your@email.com"
-SENDER_PASSWORD = "your_smtp_auth_code" # SMTP 授权码，非登录密码
-RECEIVER_EMAIL  = "recipient@email.com"
-```
-
-常见邮件服务商配置：
-
-| 服务商 | SMTP 地址 | 端口 |
-|--------|-----------|------|
-| QQ 邮箱 | `smtp.qq.com` | 465 |
-| 163 邮箱 | `smtp.163.com` | 465 |
-| Gmail | `smtp.gmail.com` | 465 |
-| Outlook | `smtp.office365.com` | 587 |
-
-> ⚠️ **请勿将真实凭据提交到 git。** 建议使用环境变量或本地配置文件。
-
----
+点击「邮件设置」，按界面指引填写自己的 SMTP 服务器、端口、加密方式、发件人、收件人和授权码。发送测试邮件并保存后，即可勾选「完成后发邮件简报」。授权码由 Windows 按当前用户加密保存。
 
 ## 循环统计方式说明
 
